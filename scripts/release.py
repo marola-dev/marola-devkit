@@ -9,10 +9,12 @@ Two runs of the same command, with a human merge between them:
   the GitHub release from it.
 
 `--check [X.Y.Z]` only verifies every location agrees (release.yml runs it against the tag).
-`--consumer DIR X.Y.Z` moves a consumer checkout's devkit pins (bump-consumers.yml); its
-flake.lock is nix's job.
+`--consumer DIR X.Y.Z` moves a consumer checkout's devkit pins and, with `BUMP_INVARIANTS`
+naming this repo's block, the copy of the org invariants in its `AGENTS.md` (bump-consumers.yml);
+its flake.lock is nix's job.
 """
 
+import os
 import re
 import subprocess
 import sys
@@ -20,6 +22,8 @@ import tempfile
 from pathlib import Path
 
 SEMVER = r"\d+\.\d+\.\d+"
+AGENTS_MD = "AGENTS.md"
+INVARIANTS_START, INVARIANTS_END = "<!-- invariants:start -->", "<!-- invariants:end -->"
 VERSION_FILES = {
     "plugins/marola-devkit/.claude-plugin/plugin.json": re.compile(rf'("version": ")({SEMVER})(")'),
     "flake.nix": re.compile(rf'(version = ")({SEMVER})(";)'),
@@ -73,8 +77,20 @@ def bump(root, version):
             p.write_text(new)
 
 
-def consumer(root, version):
-    """Move a consumer's devkit pins to version; the files changed."""
+def with_invariants(text, block):
+    """TEXT with its invariants block replaced by BLOCK, or None when the markers are not there."""
+    lines = text.split("\n")
+    if lines.count(INVARIANTS_START) != 1 or lines.count(INVARIANTS_END) != 1:
+        return None
+    i, j = lines.index(INVARIANTS_START), lines.index(INVARIANTS_END)
+    if i >= j:
+        return None
+    body = block.rstrip("\n").split("\n")
+    return "\n".join([*lines[: i + 1], *body, *lines[j:]])
+
+
+def consumer(root, version, invariants=None):
+    """Move a consumer's devkit pins to version, and its invariants block, when it keeps one."""
     changed = []
     for p in sorted({p for g in CONSUMER_GLOBS for p in root.glob(g)}):
         text = p.read_text()
@@ -84,6 +100,15 @@ def consumer(root, version):
         if new != text:
             p.write_text(new)
             changed.append(p.relative_to(root).as_posix())
+    if invariants:
+        block = Path(invariants).read_text()
+        p = root / AGENTS_MD
+        if p.is_file():
+            text = p.read_text()
+            new = with_invariants(text, block)
+            if new is not None and new != text:
+                p.write_text(new)
+                changed.append(AGENTS_MD)
     return changed
 
 
@@ -214,14 +239,28 @@ def self_test():
                 "        git clone -q -b v1.2.3 https://github.com/other/repo\n"
             ),
             ".github/workflows/x.yml": "uses: actions/setup-python@v6.0.0\n",
+            AGENTS_MD: "intro\n<!-- invariants:start -->\nstale\n<!-- invariants:end -->\ntail\n",
         }
         for rel, text in files.items():
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_text(text)
-        changed = consumer(root, "0.6.0")
-        assert changed == [".claude/settings.json", ".github/workflows/ci.yml", "flake.nix"], (
-            changed
-        )
+        inv = root / "invariants.md"
+        inv.write_text("## Org invariants\n\n- one\n")
+        changed = consumer(root, "0.6.0", invariants=inv)
+        assert changed == [
+            ".claude/settings.json",
+            ".github/workflows/ci.yml",
+            "flake.nix",
+            AGENTS_MD,
+        ], changed
+        agents = (root / AGENTS_MD).read_text()
+        assert agents == (
+            "intro\n<!-- invariants:start -->\n## Org invariants\n\n- one\n"
+            "<!-- invariants:end -->\ntail\n"
+        ), agents
+        assert consumer(root, "0.6.0", invariants=inv) == [], "a second run changed something"
+        (root / AGENTS_MD).write_text("no markers\n")
+        assert consumer(root, "0.6.0", invariants=inv) == [], "AGENTS.md without markers changed"
         ci = (root / ".github/workflows/ci.yml").read_text()
         assert ci.count("0.6.0") == 2 and "v1.2.3" in ci and "checkout@v7" in ci, ci
         assert '"ref": "v0.6.0"' in (root / ".claude/settings.json").read_text()
@@ -244,7 +283,9 @@ def main(argv):
     if argv[:1] == ["--consumer"]:
         if len(argv) != 3 or not re.fullmatch(rf"v?{SEMVER}", argv[2]):
             die("usage: release.py --consumer <dir> <X.Y.Z>")
-        print("\n".join(consumer(Path(argv[1]), argv[2].removeprefix("v"))))
+        version = argv[2].removeprefix("v")
+        invariants = os.environ.get("BUMP_INVARIANTS") or None
+        print("\n".join(consumer(Path(argv[1]), version, invariants)))
         return
     if argv[:1] == ["--check"]:
         root = Path(git("rev-parse", "--show-toplevel"))
