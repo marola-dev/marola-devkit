@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # bump-consumers: after a devkit release, one PR per repo in .github/consumers.txt on
 # chore/devkit-vX.Y.Z, in two steps so the merge bot's key never shares a job with nix (MIP-0086
-# §5.6). prepare needs no token: it clones each repo, moves its pins (release.py --consumer), its
-# flake.lock's devkit node and REPOS.md's wiring block (BUMP_WIRING overrides the new tag's
+# §5.6). prepare needs no token: it clones each repo, moves its pins and its AGENTS.md copy of the
+# invariants (release.py --consumer), its flake.lock's devkit node and REPOS.md's wiring block
+# (BUMP_WIRING overrides the new tag's
 # `nix run …#wiring`), commits, and writes DIR/version and, per bumped repo,
 # DIR/<owner>_<repo>.patch, .base and (with a flake.lock) .lock. publish needs
 # GH_TOKEN on every repo: it applies each patch to a fresh clone as the git identity it runs under,
@@ -16,6 +17,11 @@
 #   scripts/bump-consumers.sh --self-test
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# agents-check compares each consumer's invariants block with this file byte for byte, so a bump
+# that left the copy stale is red: release.py and bump_check.py read this one.
+: "${BUMP_INVARIANTS:=$root/agents/invariants.md}"
+export BUMP_INVARIANTS
 
 repos() { grep -Ev '^[[:space:]]*(#|$)' "${1:-${BUMP_CONSUMERS_FILE:-$root/.github/consumers.txt}}"; }
 

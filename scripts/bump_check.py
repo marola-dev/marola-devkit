@@ -55,7 +55,9 @@ def expected_tree(d, base, version):
         src.mkdir()
         tar = git(d, "archive", base)
         subprocess.run(["tar", "-x", "-C", str(src)], input=tar, check=True)
-        changed = release.consumer(src, version)
+        changed = release.consumer(
+            src, version, invariants=os.environ.get("BUMP_INVARIANTS") or None
+        )
         env = {**os.environ, "GIT_INDEX_FILE": str(tmp / "index")}
         git(d, "read-tree", base, env=env)
         for rel in changed:
